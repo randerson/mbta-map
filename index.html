@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MBTA Geographic Map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:15px/1.4 Overpass,system-ui,sans-serif;background:#0d1c24;color:#e9eef2;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px 16px;background:#0d1c24;border-bottom:1px solid #22343f;z-index:1000}
+h1{font-size:18px;font-weight:800;white-space:nowrap}
+#search{display:flex;flex:1 1 320px;max-width:560px;gap:6px}
+#q{flex:1;font:16px Overpass,sans-serif;padding:9px 12px;border-radius:8px;border:1px solid #33505f;background:#13262f;color:#fff}
+#q:focus{outline:2px solid #ffd400;outline-offset:1px}
+button{font:600 14px Overpass,sans-serif;padding:9px 14px;border-radius:8px;border:0;cursor:pointer;background:#ffd400;color:#13242e}
+button.ghost{background:#22343f;color:#e9eef2}
+#legend{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:16px;background:#13262f;cursor:pointer;font-size:13px;user-select:none}
+.chip i{width:10px;height:10px;border-radius:50%}
+.chip.off{opacity:.35}
+#wrap{position:relative;flex:1}
+#map{position:absolute;inset:0}
+#panel{position:absolute;right:12px;top:12px;z-index:900;width:290px;max-width:calc(100% - 24px);background:rgba(13,28,36,.94);border:1px solid #22343f;border-radius:10px;padding:12px 14px;display:none}
+#panel h2{font-size:15px;margin-bottom:2px}
+#panel .addr{font-size:12px;color:#9fb3bf;margin-bottom:8px}
+#panel ol{list-style:none}
+#panel li{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid #22343f;cursor:pointer;font-size:14px}
+#panel li span:last-child{white-space:nowrap;color:#9fb3bf;font-size:13px}
+#status{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:900;background:#13262f;border:1px solid #33505f;padding:8px 14px;border-radius:8px;font-size:14px;display:none}
+.lbl{background:none!important;border:0!important;box-shadow:none!important;color:#13242e;font:600 11px Overpass,sans-serif;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff}
+.lbl::before{display:none}
+.hide-lbl .lbl{display:none}
+.leaflet-popup-content{font:14px/1.4 Overpass,sans-serif}
+@media(max-width:600px){#panel{top:auto;bottom:12px;right:12px;max-height:40%;overflow:auto}}
+</style>
+</head>
+<body>
+<header>
+  <h1>MBTA geographic map</h1>
+  <form id="search" autocomplete="off">
+    <input id="q" type="search" placeholder="Address, landmark or place — e.g. 1 Seaport Blvd, Boston" aria-label="Address">
+    <button type="submit">Pin it</button>
+    <button type="button" class="ghost" id="clear">Clear</button>
+  </form>
+  <div id="legend"></div>
+</header>
+<div id="wrap">
+  <div id="map"></div>
+  <div id="panel"><h2 id="pTitle">Nearest stations</h2><div class="addr" id="pAddr"></div><ol id="near"></ol></div>
+  <div id="status"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const API = 'https://api-v3.mbta.com';
+const LINES = {
+  red:    {name:'Red',    color:'#DA291C', routes:['Red','Mattapan']},
+  orange: {name:'Orange', color:'#ED8B00', routes:['Orange']},
+  blue:   {name:'Blue',   color:'#003DA5', routes:['Blue']},
+  green:  {name:'Green',  color:'#00843D', routes:['Green-B','Green-C','Green-D','Green-E']},
+  silver: {name:'Silver', color:'#7C878E', routes:['741','742','743','746','749','751']},
+};
+
+const map = L.map('map', {zoomControl:true}).setView([42.3550,-71.0640], 13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Transit data: MBTA'
+}).addTo(map);
+
+const groups = {};
+const stations = new Map(); // id -> {name, lat, lng, lines:Set}
+const statusEl = document.getElementById('status');
+const say = (t, ms) => { statusEl.textContent = t; statusEl.style.display = t ? 'block' : 'none'; if (ms) setTimeout(() => { if (statusEl.textContent === t) say(''); }, ms); };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// Legend
+const legend = document.getElementById('legend');
+for (const [k, l] of Object.entries(LINES)) {
+  groups[k] = L.layerGroup().addTo(map);
+  const c = document.createElement('div');
+  c.className = 'chip'; c.innerHTML = `<i style="background:${l.color}"></i>${l.name}`;
+  c.onclick = () => { if (map.hasLayer(groups[k])) { map.removeLayer(groups[k]); c.classList.add('off'); } else { map.addLayer(groups[k]); c.classList.remove('off'); } };
+  legend.appendChild(c);
+}
+
+// Google encoded polyline decoder
+function decode(str) {
+  let i = 0, lat = 0, lng = 0; const out = [];
+  while (i < str.length) {
+    for (const which of [0, 1]) {
+      let b, shift = 0, result = 0;
+      do { b = str.charCodeAt(i++) - 63; result |= (b & 31) << shift; shift += 5; } while (b >= 32);
+      const d = (result & 1) ? ~(result >> 1) : (result >> 1);
+      if (which === 0) lat += d; else lng += d;
+    }
+    out.push([lat / 1e5, lng / 1e5]);
+  }
+  return out;
+}
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status + ' ' + url);
+  return r.json();
+}
+
+async function loadLines() {
+  say('Loading MBTA lines and stations…');
+  const allRoutes = Object.values(LINES).flatMap(l => l.routes);
+  const lineOf = rid => Object.keys(LINES).find(k => LINES[k].routes.includes(rid));
+
+  // Shapes: one canonical pattern per route direction, with its shape included
+  try {
+    const rp = await getJSON(`${API}/route_patterns?filter[route]=${allRoutes.join(',')}&filter[canonical]=true&include=representative_trip.shape`);
+    const shapes = {};
+    for (const inc of rp.included || []) if (inc.type === 'shape') shapes[inc.id] = inc.attributes.polyline;
+    const trips = {};
+    for (const inc of rp.included || []) if (inc.type === 'trip') trips[inc.id] = inc.relationships?.shape?.data?.id;
+    const seen = new Set();
+    for (const p of rp.data) {
+      const rid = p.relationships.route.data.id, k = lineOf(rid);
+      const sid = trips[p.relationships.representative_trip?.data?.id];
+      if (!k || !sid || !shapes[sid] || seen.has(sid)) continue;
+      seen.add(sid);
+      L.polyline(decode(shapes[sid]), {color: LINES[k].color, weight: k === 'silver' ? 4 : 6, opacity: .9, dashArray: k === 'silver' ? '8 6' : null}).addTo(groups[k]);
+    }
+  } catch (e) { console.error(e); say('Could not load line shapes from MBTA — stations will still show.', 5000); }
+
+  // Stations (parent stops), one request per line
+  for (const [k, l] of Object.entries(LINES)) {
+    try {
+      const s = await getJSON(`${API}/stops?filter[route]=${l.routes.join(',')}&fields[stop]=name,latitude,longitude`);
+      for (const st of s.data) {
+        const a = st.attributes;
+        if (!stations.has(st.id)) stations.set(st.id, {id: st.id, name: a.name, lat: a.latitude, lng: a.longitude, lines: new Set()});
+        stations.get(st.id).lines.add(k);
+      }
+    } catch (e) { console.error(e); }
+  }
+
+  for (const st of stations.values()) {
+    const ls = [...st.lines], multi = ls.length > 1, col = LINES[ls[0]].color;
+    const m = L.circleMarker([st.lat, st.lng], {radius: multi ? 7 : 5, color: multi ? '#13242e' : '#fff', weight: 2, fillColor: multi ? '#fff' : col, fillOpacity: 1});
+    m.bindPopup(`<b>${esc(st.name)}</b><br>${ls.map(x => `<span style="color:${LINES[x].color};font-weight:600">${LINES[x].name}</span>`).join(' · ')}`);
+    m.bindTooltip(esc(st.name), {permanent: true, direction: 'right', offset: [6, 0], className: 'lbl'});
+    m.addTo(groups[ls[0]]);
+  }
+  say(stations.size ? '' : 'Could not reach the MBTA data service. Check your connection and reload.');
+}
+
+const toggleLabels = () => document.getElementById('map').classList.toggle('hide-lbl', map.getZoom() < 14);
+map.on('zoomend', toggleLabels); toggleLabels();
+
+// Geocoding: Photon first, Nominatim fallback, biased to Greater Boston
+const BBOX = [-71.35, 42.15, -70.85, 42.55];
+async function geocode(q) {
+  try {
+    const p = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1&lat=42.36&lon=-71.06&bbox=${BBOX.join(',')}`);
+    const f = p.features?.[0];
+    if (f) {
+      const pr = f.properties;
+      const label = [pr.name, [pr.housenumber, pr.street].filter(Boolean).join(' '), pr.city || pr.district, pr.state].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+      return {lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], label};
+    }
+  } catch (e) { console.warn('Photon failed', e); }
+  const n = await getJSON(`https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox=${BBOX.join(',')}&q=${encodeURIComponent(q)}`);
+  if (n[0]) return {lat: +n[0].lat, lng: +n[0].lon, label: n[0].display_name.split(',').slice(0, 4).join(',')};
+  return null;
+}
+
+const dist = (a, b) => { // meters
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+
+const pinIcon = L.divIcon({className: '', iconSize: [30, 40], iconAnchor: [15, 38], popupAnchor: [0, -36],
+  html: `<svg width="30" height="40" viewBox="0 0 30 40"><path d="M15 2C7.8 2 2 7.8 2 15c0 9 13 23 13 23s13-14 13-23C28 7.8 22.2 2 15 2z" fill="#d6127e" stroke="#fff" stroke-width="2"/><circle cx="15" cy="15" r="5" fill="#fff"/></svg>`});
+let pin = null, ring = null;
+
+function clearPin() {
+  if (pin) map.removeLayer(pin); if (ring) map.removeLayer(ring);
+  pin = ring = null; document.getElementById('panel').style.display = 'none';
+}
+
+async function search(q) {
+  q = q.trim(); if (!q) return;
+  say('Finding “' + q + '”…');
+  let hit;
+  try { hit = await geocode(q); } catch (e) { console.error(e); }
+  if (!hit) { say('Couldn’t find that address. Try adding the town, e.g. “Cambridge, MA”.', 5000); return; }
+  say('');
+  clearPin();
+  pin = L.marker([hit.lat, hit.lng], {icon: pinIcon, zIndexOffset: 1000}).addTo(map)
+    .bindPopup(`<b>${esc(q)}</b><br><small>${esc(hit.label)}</small>`).openPopup();
+  ring = L.circle([hit.lat, hit.lng], {radius: 800, color: '#d6127e', weight: 1, fillOpacity: .06, dashArray: '4 4', interactive: false}).addTo(map);
+
+  const near = [...stations.values()].map(s => ({s, d: dist(hit, s)})).sort((a, b) => a.d - b.d).slice(0, 5);
+  document.getElementById('pAddr').textContent = hit.label;
+  document.getElementById('near').innerHTML = near.map(({s, d}) => {
+    const mins = Math.max(1, Math.round(d / 80)); // ~80 m/min walking, straight line
+    const dots = [...s.lines].map(x => `<i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${LINES[x].color};margin-right:3px"></i>`).join('');
+    return `<li data-lat="${s.lat}" data-lng="${s.lng}"><span>${dots}${esc(s.name)}</span><span>${d < 1000 ? Math.round(d) + ' m' : (d / 1609).toFixed(1) + ' mi'} · ~${mins} min</span></li>`;
+  }).join('') || '<li><span>Stations still loading…</span></li>';
+  document.getElementById('panel').style.display = 'block';
+
+  const b = L.latLngBounds([[hit.lat, hit.lng]]);
+  if (near[0]) b.extend([near[0].s.lat, near[0].s.lng]);
+  map.fitBounds(b.pad(0.6), {maxZoom: 16});
+  try { history.replaceState(null, '', '#' + encodeURIComponent(q)); } catch (e) {}
+}
+
+document.getElementById('near').addEventListener('click', e => {
+  const li = e.target.closest('li[data-lat]'); if (li) map.setView([+li.dataset.lat, +li.dataset.lng], 16);
+});
+document.getElementById('search').addEventListener('submit', e => { e.preventDefault(); search(document.getElementById('q').value); });
+document.getElementById('clear').onclick = () => { clearPin(); document.getElementById('q').value = ''; try { history.replaceState(null, '', location.pathname); } catch (e) {} };
+
+loadLines().then(() => {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h) { document.getElementById('q').value = h; search(h); }
+});
+}
+</script>
+</body>
+</html>
