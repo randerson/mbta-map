@@ -1,6 +1,6 @@
 # MBTA Geographic Map
 
-A geographically accurate map of Boston's MBTA subway (Red, Mattapan, Orange, Blue, Green, Silver) on a real street map, with address search that drops a pin and lists the nearest stations.
+A geographically accurate map of Boston's MBTA subway and Commuter Rail (Red, Mattapan, Orange, Blue, Green, Silver, and every Commuter Rail line) on a real street map, with address search that drops a pin and lists the nearest stations.
 
 **Open it:** https://randerson.github.io/mbta-map/
 

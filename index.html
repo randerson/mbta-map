@@ -62,6 +62,7 @@ const LINES = {
   blue:   {name:'Blue',   color:'#003DA5', routes:['Blue']},
   green:  {name:'Green',  color:'#00843D', routes:['Green-B','Green-C','Green-D','Green-E']},
   silver: {name:'Silver', color:'#7C878E', routes:['741','742','743','746','749','751']},
+  purple: {name:'Commuter Rail', color:'#80276C', routes:[], type:2}, // routes filled from the MBTA API at load
 };
 
 const map = L.map('map', {zoomControl:true}).setView([42.3550,-71.0640], 13);
@@ -71,6 +72,7 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
 }).addTo(map);
 
 const groups = {};
+const routeNames = {};
 const stations = new Map(); // id -> {name, lat, lng, lines:Set}
 const statusEl = document.getElementById('status');
 const say = (t, ms) => { statusEl.textContent = t; statusEl.style.display = t ? 'block' : 'none'; if (ms) setTimeout(() => { if (statusEl.textContent === t) say(''); }, ms); };
@@ -109,12 +111,19 @@ async function getJSON(url) {
 
 async function loadLines() {
   say('Loading MBTA lines and stations…');
-  const allRoutes = Object.values(LINES).flatMap(l => l.routes);
+  // Commuter Rail line list comes live from the MBTA, so new or seasonal lines appear automatically
+  try {
+    const cr = await getJSON(`${API}/routes?filter[type]=2&fields[route]=long_name`);
+    for (const r of cr.data) { LINES.purple.routes.push(r.id); routeNames[r.id] = r.attributes.long_name; }
+  } catch (e) { console.error(e); }
   const lineOf = rid => Object.keys(LINES).find(k => LINES[k].routes.includes(rid));
+  const subwayRoutes = Object.entries(LINES).filter(([k]) => k !== 'purple').flatMap(([, l]) => l.routes);
 
   // Shapes: one canonical pattern per route direction, with its shape included
+  for (const batch of [subwayRoutes, LINES.purple.routes]) {
+  if (!batch.length) continue;
   try {
-    const rp = await getJSON(`${API}/route_patterns?filter[route]=${allRoutes.join(',')}&filter[canonical]=true&include=representative_trip.shape`);
+    const rp = await getJSON(`${API}/route_patterns?filter[route]=${batch.join(',')}&filter[canonical]=true&include=representative_trip.shape`);
     const shapes = {};
     for (const inc of rp.included || []) if (inc.type === 'shape') shapes[inc.id] = inc.attributes.polyline;
     const trips = {};
@@ -125,14 +134,17 @@ async function loadLines() {
       const sid = trips[p.relationships.representative_trip?.data?.id];
       if (!k || !sid || !shapes[sid] || seen.has(sid)) continue;
       seen.add(sid);
-      L.polyline(decode(shapes[sid]), {color: LINES[k].color, weight: k === 'silver' ? 4 : 6, opacity: .9, dashArray: k === 'silver' ? '8 6' : null}).addTo(groups[k]);
+      const line = L.polyline(decode(shapes[sid]), {color: LINES[k].color, weight: k === 'silver' || k === 'purple' ? 4 : 6, opacity: .9, dashArray: k === 'silver' ? '8 6' : null}).addTo(groups[k]);
+      if (k === 'purple') { line.bindTooltip(esc(routeNames[rid] || 'Commuter Rail'), {sticky: true}); line.bringToBack(); }
     }
   } catch (e) { console.error(e); say('Could not load line shapes from MBTA — stations will still show.', 5000); }
+  }
 
   // Stations (parent stops), one request per line
   for (const [k, l] of Object.entries(LINES)) {
     try {
-      const s = await getJSON(`${API}/stops?filter[route]=${l.routes.join(',')}&fields[stop]=name,latitude,longitude`);
+      const f = l.type ? `filter[route_type]=${l.type}` : `filter[route]=${l.routes.join(',')}`;
+      const s = await getJSON(`${API}/stops?${f}&fields[stop]=name,latitude,longitude`);
       for (const st of s.data) {
         const a = st.attributes;
         if (!stations.has(st.id)) stations.set(st.id, {id: st.id, name: a.name, lat: a.latitude, lng: a.longitude, lines: new Set()});
@@ -143,7 +155,7 @@ async function loadLines() {
 
   for (const st of stations.values()) {
     const ls = [...st.lines], multi = ls.length > 1, col = LINES[ls[0]].color;
-    const m = L.circleMarker([st.lat, st.lng], {radius: multi ? 7 : 5, color: multi ? '#13242e' : '#fff', weight: 2, fillColor: multi ? '#fff' : col, fillOpacity: 1});
+    const m = L.circleMarker([st.lat, st.lng], {radius: multi ? 7 : (ls[0] === 'purple' ? 4 : 5), color: multi ? '#13242e' : '#fff', weight: 2, fillColor: multi ? '#fff' : col, fillOpacity: 1});
     m.bindPopup(`<b>${esc(st.name)}</b><br>${ls.map(x => `<span style="color:${LINES[x].color};font-weight:600">${LINES[x].name}</span>`).join(' · ')}`);
     m.bindTooltip(esc(st.name), {permanent: true, direction: 'right', offset: [6, 0], className: 'lbl'});
     m.addTo(groups[ls[0]]);
