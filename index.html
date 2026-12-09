@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MBTA Geographic Map</title>
+<!-- Google Analytics -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-S4FG22GPGF"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-S4FG22GPGF');
+</script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -56,6 +64,7 @@ button.ghost{background:#22343f;color:#e9eef2}
 <script>
 {
 const API = 'https://api-v3.mbta.com';
+const track = (name, params) => { try { window.gtag && gtag('event', name, params); } catch (e) {} };
 const LINES = {
   red:    {name:'Red',    color:'#DA291C', routes:['Red','Mattapan']},
   orange: {name:'Orange', color:'#ED8B00', routes:['Orange']},
@@ -92,7 +101,11 @@ for (const [k, l] of Object.entries(LINES)) {
   groups[k] = L.layerGroup().addTo(map);
   const c = document.createElement('div');
   c.className = 'chip'; c.innerHTML = `<i style="background:${l.color}"></i>${l.name}`;
-  c.onclick = () => { if (map.hasLayer(groups[k])) { map.removeLayer(groups[k]); c.classList.add('off'); } else { map.addLayer(groups[k]); c.classList.remove('off'); } };
+  c.onclick = () => {
+    const on = !map.hasLayer(groups[k]);
+    if (on) { map.addLayer(groups[k]); c.classList.remove('off'); } else { map.removeLayer(groups[k]); c.classList.add('off'); }
+    track('toggle_line', {line: l.name, visible: on});
+  };
   legend.appendChild(c);
 }
 
@@ -239,6 +252,7 @@ async function search(q) {
   say('Finding “' + q + '”…');
   let hit;
   try { hit = await geocode(q); } catch (e) { console.error(e); }
+  track('search', {search_term: q, found: !!hit});
   if (!hit) { say('Couldn’t find that address. Try adding the town, e.g. “Cambridge, MA”.', 5000); return; }
   say('');
   clearPin();
