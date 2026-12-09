@@ -73,7 +73,8 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
 
 const groups = {};
 const routeNames = {};
-const crLinesAt = {}; // station id -> Set of Commuter Rail line names
+const crLinesAt = {};
+const crStops = {}; // station id -> {name, lat, lng}, from each Commuter Rail line's standard route // station id -> Set of Commuter Rail line names
 // "Hyde Park (Fairmount Line, Providence/Stoughton Line)". Map labels show at most `max` names.
 function displayName(st, max = Infinity) {
   const ls = crLinesAt[st.id] ? [...crLinesAt[st.id]].sort() : [];
@@ -131,10 +132,13 @@ async function loadLines() {
   if (!batch.length) continue;
   try {
     const cr = batch === LINES.purple.routes;
-    const rp = await getJSON(`${API}/route_patterns?filter[route]=${batch.join(',')}&filter[canonical]=true&include=representative_trip.shape${cr ? ',representative_trip.stops&fields[stop]=name' : ''}`);
+    const rp = await getJSON(`${API}/route_patterns?filter[route]=${batch.join(',')}&filter[canonical]=true&include=representative_trip.shape${cr ? ',representative_trip.stops&fields[stop]=name,latitude,longitude' : ''}`);
     if (cr) { // which Commuter Rail lines serve each station
       const parentOf = {};
-      for (const inc of rp.included || []) if (inc.type === 'stop') parentOf[inc.id] = inc.relationships?.parent_station?.data?.id || inc.id;
+      for (const inc of rp.included || []) if (inc.type === 'stop') {
+        const pid = parentOf[inc.id] = inc.relationships?.parent_station?.data?.id || inc.id;
+        crStops[pid] ||= {name: inc.attributes.name, lat: inc.attributes.latitude, lng: inc.attributes.longitude};
+      }
       const tripStops = {};
       for (const inc of rp.included || []) if (inc.type === 'trip') tripStops[inc.id] = (inc.relationships?.stops?.data || []).map(x => x.id);
       for (const p of rp.data) {
@@ -165,6 +169,13 @@ async function loadLines() {
   for (const [k, l] of Object.entries(LINES)) {
     try {
       if (!l.routes.length) continue;
+      if (k === 'purple') { // the stops endpoint only returns today's running stops for these, so use the route list
+        for (const [id, c] of Object.entries(crStops)) {
+          if (!stations.has(id)) stations.set(id, {id, name: c.name, lat: c.lat, lng: c.lng, lines: new Set()});
+          stations.get(id).lines.add(k);
+        }
+        continue;
+      }
       const s = await getJSON(`${API}/stops?filter[route]=${l.routes.join(',')}&fields[stop]=name,latitude,longitude,location_type`);
       for (const st of s.data) {
         const a = st.attributes;
