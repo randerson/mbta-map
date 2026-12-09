@@ -143,10 +143,13 @@ async function loadLines() {
   // Stations (parent stops), one request per line
   for (const [k, l] of Object.entries(LINES)) {
     try {
-      const f = l.type ? `filter[route_type]=${l.type}` : `filter[route]=${l.routes.join(',')}`;
-      const s = await getJSON(`${API}/stops?${f}&fields[stop]=name,latitude,longitude`);
+      if (!l.routes.length) continue;
+      const s = await getJSON(`${API}/stops?filter[route]=${l.routes.join(',')}&fields[stop]=name,latitude,longitude,location_type`);
       for (const st of s.data) {
         const a = st.attributes;
+        // Skip platform-level entries that duplicate a station already listed nearby under the same name
+        const dup = [...stations.values()].find(x => x.id !== st.id && x.name === a.name && Math.abs(x.lat - a.latitude) < 0.005 && Math.abs(x.lng - a.longitude) < 0.005);
+        if (dup) { dup.lines.add(k); continue; }
         if (!stations.has(st.id)) stations.set(st.id, {id: st.id, name: a.name, lat: a.latitude, lng: a.longitude, lines: new Set()});
         stations.get(st.id).lines.add(k);
       }
