@@ -73,6 +73,13 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
 
 const groups = {};
 const routeNames = {};
+const crLinesAt = {}; // station id -> Set of Commuter Rail line names
+// "Hyde Park (Fairmount Line, Providence/Stoughton Line)". Map labels show at most `max` names.
+function displayName(st, max = Infinity) {
+  const ls = crLinesAt[st.id] ? [...crLinesAt[st.id]].sort() : [];
+  if (!ls.length) return st.name;
+  return ls.length <= max ? `${st.name} (${ls.join(', ')})` : `${st.name} (${ls.length} Commuter Rail lines)`;
+}
 const stations = new Map(); // id -> {name, lat, lng, lines:Set}
 const statusEl = document.getElementById('status');
 const say = (t, ms) => { statusEl.textContent = t; statusEl.style.display = t ? 'block' : 'none'; if (ms) setTimeout(() => { if (statusEl.textContent === t) say(''); }, ms); };
@@ -123,7 +130,21 @@ async function loadLines() {
   for (const batch of [subwayRoutes, LINES.purple.routes]) {
   if (!batch.length) continue;
   try {
-    const rp = await getJSON(`${API}/route_patterns?filter[route]=${batch.join(',')}&filter[canonical]=true&include=representative_trip.shape`);
+    const cr = batch === LINES.purple.routes;
+    const rp = await getJSON(`${API}/route_patterns?filter[route]=${batch.join(',')}&filter[canonical]=true&include=representative_trip.shape${cr ? ',representative_trip.stops&fields[stop]=name' : ''}`);
+    if (cr) { // which Commuter Rail lines serve each station
+      const parentOf = {};
+      for (const inc of rp.included || []) if (inc.type === 'stop') parentOf[inc.id] = inc.relationships?.parent_station?.data?.id || inc.id;
+      const tripStops = {};
+      for (const inc of rp.included || []) if (inc.type === 'trip') tripStops[inc.id] = (inc.relationships?.stops?.data || []).map(x => x.id);
+      for (const p of rp.data) {
+        const name = routeNames[p.relationships.route.data.id]; if (!name) continue;
+        for (const sid of tripStops[p.relationships.representative_trip?.data?.id] || []) {
+          const pid = parentOf[sid] || sid;
+          (crLinesAt[pid] ||= new Set()).add(name);
+        }
+      }
+    }
     const shapes = {};
     for (const inc of rp.included || []) if (inc.type === 'shape') shapes[inc.id] = inc.attributes.polyline;
     const trips = {};
@@ -159,8 +180,8 @@ async function loadLines() {
   for (const st of stations.values()) {
     const ls = [...st.lines], multi = ls.length > 1, col = LINES[ls[0]].color;
     const m = L.circleMarker([st.lat, st.lng], {radius: multi ? 7 : (ls[0] === 'purple' ? 4 : 5), color: multi ? '#13242e' : '#fff', weight: 2, fillColor: multi ? '#fff' : col, fillOpacity: 1});
-    m.bindPopup(`<b>${esc(st.name)}</b><br>${ls.map(x => `<span style="color:${LINES[x].color};font-weight:600">${LINES[x].name}</span>`).join(' · ')}`);
-    m.bindTooltip(esc(st.name), {permanent: true, direction: 'right', offset: [6, 0], className: 'lbl'});
+    m.bindPopup(`<b>${esc(displayName(st))}</b><br>${ls.map(x => `<span style="color:${LINES[x].color};font-weight:600">${LINES[x].name}</span>`).join(' · ')}`);
+    m.bindTooltip(esc(displayName(st, 3)), {permanent: true, direction: 'right', offset: [6, 0], className: 'lbl'});
     m.addTo(groups[ls[0]]);
   }
   say(stations.size ? '' : 'Could not reach the MBTA data service. Check your connection and reload.');
@@ -219,7 +240,7 @@ async function search(q) {
   document.getElementById('near').innerHTML = near.map(({s, d}) => {
     const mins = Math.max(1, Math.round(d / 80)); // ~80 m/min walking, straight line
     const dots = [...s.lines].map(x => `<i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${LINES[x].color};margin-right:3px"></i>`).join('');
-    return `<li data-lat="${s.lat}" data-lng="${s.lng}"><span>${dots}${esc(s.name)}</span><span>${d < 1000 ? Math.round(d) + ' m' : (d / 1609).toFixed(1) + ' mi'} · ~${mins} min</span></li>`;
+    return `<li data-lat="${s.lat}" data-lng="${s.lng}"><span>${dots}${esc(displayName(s))}</span><span>${d < 1000 ? Math.round(d) + ' m' : (d / 1609).toFixed(1) + ' mi'} · ~${mins} min</span></li>`;
   }).join('') || '<li><span>Stations still loading…</span></li>';
   document.getElementById('panel').style.display = 'block';
 
